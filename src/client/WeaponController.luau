@@ -35,7 +35,7 @@ type Session = {
 	motion: WeaponMotion.Motion, -- balanceo, paso y salto del viewmodel
 	previousCameraMode: Enum.CameraMode, -- se restaura al guardar el arma
 	aiming: boolean, -- el botón de apuntar está apretado
-	aimProgress: number, -- 0 = cadera, 1 = apuntando (avanza en el tiempo de "apuntar.tiempo")
+	aimProgress: number, -- 0 = cadera, 1 = apuntando (avanza en "apuntar.tiempoEntrada", vuelve en "tiempoSalida")
 	baseFieldOfView: number, -- campo de visión sin apuntar (se restaura al guardar el arma)
 	baseMouseSensitivity: number, -- sensibilidad del mouse sin apuntar (ídem)
 	animator: WeaponAnimations.Animator, -- recarga del viewmodel
@@ -43,6 +43,7 @@ type Session = {
 	lastReloadRequest: number, -- os.clock() del último pedido de recarga
 	runBlend: number, -- 0 = arma normal, 1 = pose de correr (baja y cruzada)
 	lastShotTime: number, -- os.clock() del último tiro (después de disparar tarda un poco en volver a bajar)
+	lastSlideTime: number, -- os.clock() del último frame en slide (al terminar todavía va rápido)
 }
 
 local WeaponController = {}
@@ -52,6 +53,9 @@ local fireRemote: RemoteEvent? = nil
 local reloadRemote: RemoteEvent? = nil
 local session: Session? = nil
 local cameraRecoilOffset = CFrame.identity -- giro que el retroceso le sumó a la cámara en este frame
+
+-- Atributo (local, no se replica) que el sistema de movimiento pone en el Humanoid mientras dura el slide (C).
+local SLIDE_ATTRIBUTE = "Deslizando"
 
 local aimParams = RaycastParams.new()
 aimParams.FilterType = Enum.RaycastFilterType.Exclude
@@ -90,9 +94,10 @@ local function isInspectInput(input: InputObject): boolean
 	return input.KeyCode == Enum.KeyCode.V or input.KeyCode == Enum.KeyCode.DPadUp
 end
 
--- Curva suave: arranca y termina despacio, así llevar el arma a la mira no se ve mecánico.
-local function smoothstep(x: number): number
-	return x * x * (3 - 2 * x)
+-- Curva de apuntar: arranca rápido y frena al final (a mitad de tiempo ya recorrió el 88% del camino), como el
+-- arma de la referencia, que llega enseguida a la mira y después se acomoda despacio.
+local function easeOutCubic(x: number): number
+	return 1 - (1 - x) ^ 3
 end
 
 local function endSession()
@@ -265,6 +270,7 @@ local function beginSession(character: Model, tool: Tool, stats: WeaponConfig.We
 		lastReloadRequest = -math.huge,
 		runBlend = 0,
 		lastShotTime = -math.huge,
+		lastSlideTime = -math.huge,
 	}
 	session = current
 	humanoid.AutoRotate = false
@@ -284,13 +290,13 @@ local function beginSession(character: Model, tool: Tool, stats: WeaponConfig.We
 			if not camera then
 				return
 			end
-			-- Apuntar: avanza (o vuelve) en "apuntar.tiempo" segundos, con zoom y menos sensibilidad.
-			-- Mientras recarga no se puede apuntar.
+			-- Apuntar: entra en "apuntar.tiempoEntrada" segundos y vuelve en "tiempoSalida" (mucho más rápido), con zoom
+			-- y menos sensibilidad. Mientras recarga no se puede apuntar.
 			local aimConfig = ViewmodelConfig.valores.apuntar
 			local direction = if current.aiming and not isReloading(current) then 1 else -1
-			current.aimProgress =
-				math.clamp(current.aimProgress + direction * dt / math.max(aimConfig.tiempo, 0.01), 0, 1)
-			local aimBlend = smoothstep(current.aimProgress)
+			local aimDuration = if direction > 0 then aimConfig.tiempoEntrada else aimConfig.tiempoSalida
+			current.aimProgress = math.clamp(current.aimProgress + direction * dt / math.max(aimDuration, 0.01), 0, 1)
+			local aimBlend = easeOutCubic(current.aimProgress)
 			camera.FieldOfView = current.baseFieldOfView + (aimConfig.campoVision - current.baseFieldOfView) * aimBlend
 			UserInputService.MouseDeltaSensitivity = current.baseMouseSensitivity
 				* (1 + (aimConfig.sensibilidad - 1) * aimBlend)
@@ -298,8 +304,20 @@ local function beginSession(character: Model, tool: Tool, stats: WeaponConfig.We
 			local grounded = current.humanoid.FloorMaterial ~= Enum.Material.Air
 			local velocity = current.root.AssemblyLinearVelocity
 
-			-- Correr: moviéndose rápido por el piso, sin disparar, apuntar ni animar, el arma baja y se cruza.
+			-- Slide (C): el sistema de movimiento marca el Humanoid con SLIDE_ATTRIBUTE mientras dura. Va mucho más
+			-- rápido que correr, pero el arma se queda en la pose normal: ni pose de correr ni paso (no camina).
 			local runConfig = ViewmodelConfig.valores.correr
+			local sliding = current.humanoid:GetAttribute(SLIDE_ATTRIBUTE) == true
+			if sliding then
+				current.lastSlideTime = os.clock()
+			end
+			-- Al terminar el slide todavía va rápido unos instantes: sin esta pausa el arma bajaría un momento.
+			local afterSlide = os.clock() - current.lastSlideTime <= runConfig.pausaTrasSlide
+			if afterSlide then
+				velocity = Vector3.new(0, velocity.Y, 0)
+			end
+
+			-- Correr: moviéndose rápido por el piso, sin disparar, apuntar ni animar, el arma baja y se cruza.
 			local horizontalSpeed = Vector3.new(velocity.X, 0, velocity.Z).Magnitude
 			local running = grounded
 				and horizontalSpeed >= runConfig.velocidadMinima
@@ -315,6 +333,25 @@ local function beginSession(character: Model, tool: Tool, stats: WeaponConfig.We
 			local motionOffset = WeaponMotion.update(current.motion, dt, aimCamera, velocity, grounded, aimBlend)
 			local pose = WeaponAnimations.update(current.animator)
 			WeaponViewmodel.update(viewmodel, camera.CFrame, dt, motionOffset, aimBlend, pose, current.runBlend)
+
+			-- Eventos de la animación en este frame (marcas del clip). Por ahora: el cargador viejo que cae.
+			-- Después del update, así la copia sale exactamente de donde está el cargador en pantalla.
+			for _, event in pose.events do
+				local mag = if event == "SueltaCargador" and viewmodel.visible
+					then WeaponViewmodel.getPart(viewmodel, "Mag")
+					else nil
+				if mag then
+					local c = ViewmodelConfig.valores.recarga
+					WeaponEffects.dropMagazine(
+						mag,
+						camera,
+						c.caidaVelocidad,
+						c.caidaGravedad,
+						c.caidaGiro,
+						c.caidaDuracion
+					)
+				end
+			end
 		end)
 	end
 

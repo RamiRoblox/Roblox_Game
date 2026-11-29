@@ -425,9 +425,17 @@ function WeaponViewmodel.update(
 	local base = cameraCFrame * CFrame.new(config.cadera.posicion) * fromDegrees(config.cadera.rotacion)
 	local aimLocal = viewmodel.aimLocal
 	if aimBlend > 0 and aimLocal then
-		-- Pose de mira: el Handle se ubica para que Aim_Att quede justo delante del ojo, mirando al centro.
-		local sight = cameraCFrame * CFrame.new(config.apuntar.posicion) * CFrame.new(0, 0, -config.apuntar.distancia)
+		-- Pose de mira: el Handle se ubica para que Aim_Att quede justo delante del ojo, mirando al centro, con el
+		-- corrimiento y el cabeceo de la config (para que el alza no tape el guion).
+		local sight = cameraCFrame
+			* CFrame.new(config.apuntar.posicion)
+			* CFrame.new(0, 0, -config.apuntar.distancia)
+			* CFrame.Angles(math.rad(config.apuntar.cabeceo), 0, 0)
 		base = base:Lerp(sight * aimLocal:Inverse(), aimBlend)
+		-- En el camino el arma se ladea (sube el lado derecho), como en la referencia. sin(pi * x) vale 0 en la
+		-- cadera y en la mira y 1 a mitad de camino: al llegar no queda ladeada y la mira sigue centrada.
+		local tilt = math.sin(math.pi * aimBlend) * config.apuntar.ladeo
+		base = base * CFrame.Angles(0, 0, math.rad(tilt))
 	end
 	if runBlend > 0 then
 		-- Pose de correr: el arma baja y gira (sobre el punto de agarre) respecto de la cadera.
@@ -457,6 +465,15 @@ function WeaponViewmodel.update(
 		else
 			motor.Transform = CFrame.new()
 		end
+		-- Piezas que la animación esconde (el cargador viejo mientras cae su copia). Sin animación se ven todas,
+		-- así que si la recarga se corta a mitad de camino el cargador nunca queda invisible.
+		local part = motor.Part1
+		if part then
+			local modifier = if (pose.visible[name] or 1) < 0.5 then 1 else 0
+			if part.LocalTransparencyModifier ~= modifier then
+				part.LocalTransparencyModifier = modifier
+			end
+		end
 	end
 
 	-- 4) Brazos: cada mano va a su attachment del arma y el antebrazo sale recto, en una dirección fija respecto
@@ -482,18 +499,37 @@ function WeaponViewmodel.update(
 		local target = arm.grip.WorldCFrame * handOffset
 		-- Durante la recarga una mano puede ir a una pieza (la izquierda al cargador, la derecha al cerrojo):
 		-- a la bisagra de la pieza, ya movida por la animación, más el corrimiento de la config.
+		local toPart = 0
 		for _, handTarget in pose.hands do
 			local motor = viewmodel.motors[handTarget.part]
 			if handTarget.side == arm.side and motor and handTarget.weight > 0 then
 				local joint = handleCFrame * motor.C0 * motor.Transform
 				local point = joint.Position + handleCFrame:VectorToWorldSpace(handTarget.offset)
 				target = target:Lerp(point, handTarget.weight)
+				toPart = math.max(toPart, handTarget.weight)
 			end
 		end
 		local forearm = if isRight then arms.antebrazoDerecho else arms.antebrazoIzquierdo
-		local direction = handleCFrame:VectorToWorldSpace(forearm.Unit)
+		-- La dirección se toma del arma SIN el giro de la acción (recarga, inspección): la mano sigue al arma, pero el
+		-- antebrazo sigue entrando desde abajo de la pantalla. Si girara con el arma, al ladearla para el cerrojo el
+		-- brazo quedaría acostado cruzando la pantalla.
+		local direction = (base * motionOffset):VectorToWorldSpace(forearm.Unit)
+		if toPart > 0 then
+			-- Con la mano en una pieza, el antebrazo pasa a salir desde abajo de la pantalla (ejes de la cámara): con el
+			-- arma muy girada (apuntando arriba en la recarga), "abajo del arma" mira a la cámara y el brazo la taparía.
+			local fromScreen = if isRight then arms.antebrazoDerechoPieza else arms.antebrazoIzquierdoPieza
+			local screenDirection = cameraCFrame:VectorToWorldSpace(fromScreen.Unit)
+			local blended = direction:Lerp(screenDirection, toPart)
+			direction = if blended.Magnitude > 1e-3 then blended.Unit else screenDirection
+		end
 		placeForearm(arm, target, direction, handleCFrame.RightVector, arms.largoAntebrazo)
 	end
+end
+
+-- La pieza del viewmodel que mueve el Motor6D `name` (por ejemplo "Mag"), o nil si el arma no la tiene.
+function WeaponViewmodel.getPart(viewmodel: Viewmodel, name: string): BasePart?
+	local motor = viewmodel.motors[name]
+	return if motor then motor.Part1 else nil
 end
 
 -- Borra el viewmodel y vuelve a mostrar la Tool real.

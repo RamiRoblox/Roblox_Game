@@ -24,6 +24,7 @@ type Spring = {
 export type Motion = {
 	sway: Spring, -- atraso del balanceo: (cabeceo, giro, 0) en grados
 	jump: Spring, -- rebote de salto y caída: (0, altura, 0) en studs
+	air: Spring, -- flotar en el aire según la velocidad vertical: (0, altura, 0) en studs
 	kickPosition: Spring, -- retroceso del arma: (costado, arriba, atrás) en studs
 	kickRotation: Spring, -- retroceso del arma: (cabeceo, giro, ladeo) en grados
 	cameraKick: Spring, -- retroceso de la cámara: (cabeceo, giro, 0) en grados
@@ -116,11 +117,18 @@ local function updateBob(motion: Motion, dt: number, horizontalSpeed: number, gr
 end
 
 -- Salto y caída: un empujón al resorte al despegar del piso y otro al aterrizar (más fuerte si caíste rápido).
+-- Además, en el aire el arma sigue a la velocidad vertical: subiendo queda más abajo y cayendo flota más arriba.
 local function updateJump(motion: Motion, dt: number, verticalSpeed: number, grounded: boolean): CFrame
 	local config = ViewmodelConfig.valores.salto
 	if motion.wasGrounded and not grounded and verticalSpeed > JUMP_MIN_UP_SPEED then
 		motion.jump.velocity += Vector3.new(0, -config.impulsoSalto, 0)
 	elseif not motion.wasGrounded and grounded then
+		-- Lo que el arma flotaba pasa al resorte del rebote (la altura no salta). Ese resorte rebota, así que con el
+		-- empujón de caída el arma baja de golpe por debajo de su lugar en vez de bajar despacio desde arriba.
+		motion.jump.position += motion.air.position
+		motion.jump.velocity += motion.air.velocity
+		motion.air.position = Vector3.zero
+		motion.air.velocity = Vector3.zero
 		local strength = math.clamp(motion.fallSpeed / math.max(config.caidaReferencia, 0.01), 0, 1.5)
 		motion.jump.velocity += Vector3.new(0, -config.impulsoAterrizaje * strength, 0)
 		motion.fallSpeed = 0
@@ -131,7 +139,15 @@ local function updateJump(motion: Motion, dt: number, verticalSpeed: number, gro
 	motion.wasGrounded = grounded
 	stepSpring(motion.jump, Vector3.zero, config.frecuencia, config.amortiguacion, dt)
 
-	local height = motion.jump.position.Y
+	-- Flotar: en el aire el objetivo es la velocidad vertical al revés (con tope); en el piso, 0 (al aterrizar ya se
+	-- pasó todo al resorte del rebote). Amortiguación 1 = sigue a la velocidad sin rebotar.
+	local airTarget = 0
+	if not grounded then
+		airTarget = math.clamp(-verticalSpeed * config.flotar, -config.flotarMaximo, config.flotarMaximo)
+	end
+	stepSpring(motion.air, Vector3.new(0, airTarget, 0), config.frecuenciaAire, 1, dt)
+
+	local height = motion.jump.position.Y + motion.air.position.Y
 	return CFrame.new(0, height, 0) * CFrame.Angles(math.rad(height * config.inclinacion), 0, 0)
 end
 
@@ -147,6 +163,7 @@ function WeaponMotion.new(): Motion
 	return {
 		sway = newSpring(),
 		jump = newSpring(),
+		air = newSpring(),
 		kickPosition = newSpring(),
 		kickRotation = newSpring(),
 		cameraKick = newSpring(),
@@ -180,10 +197,11 @@ function WeaponMotion.update(
 	dt = math.min(dt, MAX_DT)
 	local aim = ViewmodelConfig.valores.apuntar
 	local horizontalSpeed = Vector3.new(velocity.X, 0, velocity.Z).Magnitude
-	-- Al apuntar queda solo una parte del balanceo, del paso y de la patada (según la sección "apuntar").
+	-- Al apuntar queda solo una parte del balanceo, del paso, del salto y de la patada (según la sección "apuntar"):
+	-- si no, saltando apuntado el alza sube y baja por toda la pantalla y tapa lo que mirás.
 	return scaleOffset(updateSway(motion, cameraCFrame, dt), lerp(1, aim.balanceo, aimBlend))
 		* scaleOffset(updateBob(motion, dt, horizontalSpeed, grounded), lerp(1, aim.paso, aimBlend))
-		* updateJump(motion, dt, velocity.Y, grounded)
+		* scaleOffset(updateJump(motion, dt, velocity.Y, grounded), lerp(1, aim.salto, aimBlend))
 		* scaleOffset(updateKick(motion, dt), lerp(1, aim.retroceso, aimBlend))
 end
 

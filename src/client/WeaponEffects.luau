@@ -3,6 +3,7 @@
 -- No decide daño ni impactos: dibuja lo que el servidor ya resolvió.
 
 local Debris = game:GetService("Debris")
+local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
 
@@ -15,10 +16,12 @@ local SOUND_NAME = "WeaponFireSound"
 local MIN_TRACER_TIME = 0.03
 local TRACER_LENGTH = 3
 local CASING_LIFETIME = 0.7
+local MAGAZINE_BIND = "WeaponMagazineDrop" -- prefijo del BindToRenderStep de cada cargador que cae
 
 local WeaponEffects = {}
 
 local effectsFolder: Folder? = nil
+local dropCount = 0 -- para que cada cargador que cae tenga su propio nombre de bind
 
 local function getEffectsFolder(): Folder
 	if effectsFolder and effectsFolder.Parent then
@@ -123,6 +126,57 @@ local function ejectCasing(ejection: Attachment)
 	casing.AssemblyLinearVelocity = side * (9 + math.random() * 3) + Vector3.new(0, 7 + math.random() * 2, 0)
 	casing.AssemblyAngularVelocity = Vector3.new(math.random() * 30, math.random() * 30, math.random() * 30)
 	Debris:AddItem(casing, CASING_LIFETIME)
+end
+
+-- Cargador viejo que cae al recargar (solo lo ve quien recarga): una copia de la pieza del viewmodel que cae en el
+-- espacio de la cámara, como el viewmodel. Así se ve caer el tiempo justo aunque el jugador gire o camine, como en
+-- la referencia; con la gravedad del mundo (196 studs/s²) saldría de pantalla en menos de 0,1 s.
+-- `velocity` (studs/s) va en ejes de la cámara (X derecha, Y arriba, Z atrás); `gravity` (studs/s²) tira hacia
+-- abajo de la cámara; `spin` (rad/s) es el giro alrededor de un eje al azar; `lifetime` en segundos.
+function WeaponEffects.dropMagazine(
+	mag: BasePart,
+	camera: Camera,
+	velocity: Vector3,
+	gravity: number,
+	spin: number,
+	lifetime: number
+): ()
+	local cloned = mag:Clone()
+	if not cloned or not cloned:IsA("BasePart") then
+		return -- la pieza no se puede clonar (Archivable apagado): sin cargador que cae, el resto sigue igual
+	end
+	local copy = cloned
+	for _, descendant in copy:GetDescendants() do
+		if descendant:IsA("JointInstance") or descendant:IsA("Constraint") or descendant:IsA("LuaSourceContainer") then
+			descendant:Destroy()
+		end
+	end
+	copy.Anchored = true
+	copy.CanCollide = false
+	copy.CanTouch = false
+	copy.CanQuery = false
+	copy.CastShadow = false
+	copy.LocalTransparencyModifier = 0 -- la pieza original está escondida justo en este momento
+	copy.CFrame = mag.CFrame
+	copy.Parent = camera -- local, como el viewmodel
+
+	local start = camera.CFrame:ToObjectSpace(mag.CFrame) -- dónde estaba respecto de la cámara
+	local axis = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5)
+	axis = if axis.Magnitude > 0.01 then axis.Unit else Vector3.xAxis
+	dropCount += 1
+	local bindName = `{MAGAZINE_BIND}{dropCount}`
+	local startTime = os.clock()
+	-- Después del viewmodel (Camera + 2), con la cámara ya en su lugar de este frame: si no, tiembla al girar.
+	RunService:BindToRenderStep(bindName, Enum.RenderPriority.Camera.Value + 3, function()
+		local t = os.clock() - startTime
+		if t >= lifetime or not copy.Parent then
+			RunService:UnbindFromRenderStep(bindName)
+			copy:Destroy()
+			return
+		end
+		local offset = velocity * t + Vector3.new(0, -0.5 * gravity * t * t, 0)
+		copy.CFrame = camera.CFrame * CFrame.new(offset) * start * CFrame.fromAxisAngle(axis, spin * t)
+	end)
 end
 
 -- Busca el arma (Tool) con ese nombre en el personaje del tirador.

@@ -35,7 +35,7 @@ local weapons: { [string]: WeaponStats } = {
 		spreadDegrees = 1.2,
 		tracerSpeed = 900,
 		magazineSize = 30,
-		reloadTime = 2.2,
+		reloadTime = 2.3, -- segundos (el clip de recarga se estira o se achica a este tiempo)
 		fireSoundId = "",
 	},
 }

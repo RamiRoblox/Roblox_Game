@@ -1,10 +1,14 @@
 --!strict
 -- Animaciones del viewmodel hechas por código (solo cliente): la recarga y la inspección.
--- No usa archivos de animación: cada momento se calcula con los valores de ViewmodelConfig (secciones "recarga"
--- e "inspeccion"), así se ajustan igual que el resto. update() devuelve una Pose que WeaponViewmodel aplica.
+-- No usa archivos de animación subidos a Roblox:
+--   - la recarga es un clip de keyframes (ViewmodelClips.recarga, evaluado con KeyframeTrack);
+--   - la inspección se calcula con los valores de ViewmodelConfig (sección "inspeccion").
+-- update() devuelve una Pose que WeaponViewmodel aplica, con los eventos del clip que pasaron en este frame.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
+local KeyframeTrack = require(script.Parent.KeyframeTrack)
+local ViewmodelClips = require(ReplicatedStorage.Shared.Weapons.ViewmodelClips)
 local ViewmodelConfig = require(ReplicatedStorage.Shared.Weapons.ViewmodelConfig)
 
 -- A qué pieza del arma va una mano, y cuánto (0 = se queda en su agarre de siempre, 1 = en la pieza).
@@ -19,19 +23,24 @@ export type Pose = {
 	weapon: CFrame, -- desplazamiento extra del arma entera
 	parts: { [string]: CFrame }, -- movimiento de cada pieza (por nombre de su Motor6D), en ejes del arma
 	hands: { HandTarget },
+	visible: { [string]: number }, -- piezas escondidas durante la animación (0 = no se ve); las que faltan se ven
+	events: { string }, -- marcas del clip que pasaron en este frame (por ejemplo "SueltaCargador")
 }
 
 export type Animator = {
 	action: string?, -- animación que se está reproduciendo ("Reload", "Inspect") o nil
 	startTime: number,
 	duration: number,
+	lastT: number, -- momento (0 a 1) del frame anterior, para saber qué marcas del clip se cruzaron
 	lastWeapon: CFrame, -- desplazamiento del arma del último frame
 	fadeFrom: CFrame, -- desde dónde se hace la transición suave al cortar o cambiar de animación
 	fadeStart: number,
 }
 
-local IDLE_POSE: Pose = { weapon = CFrame.new(), parts = {}, hands = {} }
 local FADE_TIME = 0.15 -- segundos de transición al cortar una animación (por ejemplo, disparar inspeccionando)
+
+-- El clip se prepara una sola vez (si una tabla está mal escrita, el error sale acá, al cargar el módulo).
+local RELOAD_CLIP = KeyframeTrack.compile(ViewmodelClips.recarga)
 
 local WeaponAnimations = {}
 
@@ -51,39 +60,21 @@ local function fromDegrees(angles: Vector3): CFrame
 	return CFrame.fromOrientation(math.rad(angles.X), math.rad(angles.Y), math.rad(angles.Z))
 end
 
--- Recarga en el momento `t` (0 a 1).
+-- Recarga en el momento `t` (0 a 1), sacada del clip de keyframes.
 local function reloadPose(t: number): Pose
 	local c = ViewmodelConfig.valores.recarga
-
-	-- El arma entera se inclina al empezar y vuelve al final; al meter el cargador da un golpecito hacia arriba.
-	local tilt = phase(t, 0, c.entrada) * (1 - phase(t, 1 - c.salida, 1))
-	local bump = phase(t, c.cargadorDentro, c.cargadorDentro + 0.04)
-		* (1 - phase(t, c.cargadorDentro + 0.04, c.cargadorDentro + 0.14))
-	local weapon = CFrame.new(c.desplazamiento * tilt)
-		* fromDegrees(c.inclinacion * tilt + Vector3.new(c.golpe * bump, 0, 0))
-
-	-- El cargador sale, espera afuera y vuelve a entrar.
-	local mag = phase(t, c.cargadorSale, c.cargadorFuera) * (1 - phase(t, c.cargadorEntra, c.cargadorDentro))
-	-- El cerrojo va hacia atrás y vuelve de golpe al soltarlo.
-	local bolt = phase(t, c.cerrojoTira, c.cerrojoAtras) * (1 - phase(t, c.cerrojoSuelta, c.cerrojoSuelta + 0.03))
-
-	-- La mano izquierda saca y mete el cargador. Después la derecha suelta la empuñadura y tira de la manija del
-	-- cerrojo, que en el AK está del lado derecho (mientras, la izquierda sostiene el guardamanos).
-	local handOnMag = phase(t, c.cargadorSale - 0.08, c.cargadorSale)
-		* (1 - phase(t, c.cargadorDentro, c.cargadorDentro + 0.06))
-	local handOnBolt = phase(t, c.cerrojoTira - 0.08, c.cerrojoTira)
-		* (1 - phase(t, c.cerrojoSuelta, c.cerrojoSuelta + 0.1))
-
+	local poses, pesos = KeyframeTrack.sample(RELOAD_CLIP, t)
 	return {
-		weapon = weapon,
-		parts = {
-			Mag = CFrame.new(c.cargadorRecorrido * mag) * fromDegrees(c.cargadorGiro * mag),
-			Bolt = CFrame.new(c.cerrojoRecorrido * bolt),
-		},
+		weapon = poses.arma or CFrame.new(),
+		parts = { Mag = poses.Mag, Bolt = poses.Bolt },
 		hands = {
-			{ side = "Left", part = "Mag", weight = handOnMag, offset = c.manoCargador },
-			{ side = "Right", part = "Bolt", weight = handOnBolt, offset = c.manoCerrojo },
+			-- La izquierda saca el cargador viejo, va a buscar el nuevo y lo mete; la derecha tira del cerrojo (que en
+			-- el AK está del lado derecho) mientras la izquierda sostiene el guardamanos.
+			{ side = "Left", part = "Mag", weight = pesos.manoIzquierda or 0, offset = c.manoCargador },
+			{ side = "Right", part = "Bolt", weight = pesos.manoDerecha or 0, offset = c.manoCerrojo },
 		},
+		visible = { Mag = pesos.Mag or 1 },
+		events = {},
 	}
 end
 
@@ -97,6 +88,8 @@ local function inspectPose(t: number): Pose
 		weapon = CFrame.new():Lerp(CFrame.new(c.desplazamiento) * rotation, inOut),
 		parts = {},
 		hands = {},
+		visible = {},
+		events = {},
 	}
 end
 
@@ -105,6 +98,7 @@ function WeaponAnimations.new(): Animator
 		action = nil,
 		startTime = 0,
 		duration = 1,
+		lastT = -1,
 		lastWeapon = CFrame.new(),
 		fadeFrom = CFrame.new(),
 		fadeStart = -math.huge,
@@ -123,6 +117,7 @@ function WeaponAnimations.play(animator: Animator, action: string, duration: num
 	animator.action = action
 	animator.startTime = os.clock()
 	animator.duration = math.max(duration, 0.01)
+	animator.lastT = -1 -- así una marca en t = 0 también se dispara
 end
 
 -- Corta la animación; el arma vuelve a su lugar en FADE_TIME segundos.
@@ -142,14 +137,25 @@ function WeaponAnimations.isPlaying(animator: Animator, action: string?): boolea
 end
 
 -- Cada frame: la pose del momento actual de la animación (o la pose quieta si no hay ninguna).
+-- Sin animación no hay piezas escondidas: si la recarga se corta con el cargador escondido, vuelve a verse.
 function WeaponAnimations.update(animator: Animator): Pose
-	local pose = IDLE_POSE
+	local weapon = CFrame.new()
+	local parts: { [string]: CFrame } = {}
+	local hands: { HandTarget } = {}
+	local visible: { [string]: number } = {}
+	local events: { string } = {}
 	if WeaponAnimations.isPlaying(animator) then
 		local t = (os.clock() - animator.startTime) / animator.duration
+		local pose: Pose? = nil
 		if animator.action == "Reload" then
 			pose = reloadPose(t)
+			events = KeyframeTrack.marksBetween(RELOAD_CLIP, animator.lastT, t)
 		elseif animator.action == "Inspect" then
 			pose = inspectPose(t)
+		end
+		animator.lastT = t
+		if pose then
+			weapon, parts, hands, visible = pose.weapon, pose.parts, pose.hands, pose.visible
 		end
 	else
 		animator.action = nil
@@ -158,14 +164,10 @@ function WeaponAnimations.update(animator: Animator): Pose
 	-- Transición suave después de cortar o cambiar de animación (si no, el arma saltaría de golpe).
 	local fade = (os.clock() - animator.fadeStart) / FADE_TIME
 	if fade < 1 then
-		pose = {
-			weapon = animator.fadeFrom:Lerp(pose.weapon, smoothstep(math.clamp(fade, 0, 1))),
-			parts = pose.parts,
-			hands = pose.hands,
-		}
+		weapon = animator.fadeFrom:Lerp(weapon, smoothstep(math.clamp(fade, 0, 1)))
 	end
-	animator.lastWeapon = pose.weapon
-	return pose
+	animator.lastWeapon = weapon
+	return { weapon = weapon, parts = parts, hands = hands, visible = visible, events = events }
 end
 
 return WeaponAnimations
