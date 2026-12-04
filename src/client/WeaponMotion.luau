@@ -249,6 +249,17 @@ function WeaponMotion.update(
 		)
 end
 
+-- Cada frame: cuánto se inclina el arma apuntando al moverse de costado. `sideSpeed` es la velocidad hacia la derecha de la
+-- cámara (negativa = izquierda). Es un giro sobre el eje de la vista: se le suma a la cámara con la que se coloca el arma
+-- (no a la cámara real), así la mira queda en el centro.
+local LEAN_FULL_SPEED = 14 -- studs/s de costado con los que ya se inclina del todo
+function WeaponMotion.updateLean(motion: Motion, dt: number, sideSpeed: number, aimBlend: number): CFrame
+	local config = ViewmodelConfig.valores.movimientoMira
+	local target = -math.clamp(sideSpeed / LEAN_FULL_SPEED, -1, 1) * config.inclinacion
+	stepSpring(motion.lean, Vector3.new(0, 0, target), config.inclinacionRapidez, 0.9, math.min(dt, MAX_DT))
+	return CFrame.Angles(0, 0, math.rad(motion.lean.position.Z * aimBlend))
+end
+
 -- Un disparo: patea el arma (atrás, arriba y un poco a un costado al azar) y la cámara (arriba y a un costado).
 function WeaponMotion.fire(motion: Motion): ()
 	local kick = ViewmodelConfig.valores.retroceso
