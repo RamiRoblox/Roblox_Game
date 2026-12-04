@@ -27,6 +27,10 @@ export type Motion = {
 	air: Spring, -- flotar en el aire según la velocidad vertical: (0, altura, 0) en studs
 	kickPosition: Spring, -- retroceso del arma: (costado, arriba, atrás) en studs
 	kickRotation: Spring, -- retroceso del arma: (cabeceo, giro, ladeo) en grados
+	aimKickPosition: Spring, -- lo mismo apuntando (sección "rafaga"): golpe corto de cada tiro
+	aimKickRotation: Spring,
+	lean: Spring, -- apuntando: inclinación al moverse de costado (0, 0, grados)
+	aimKickHold: Spring, -- apuntando: lo que el arma se queda atrás durante la ráfaga y se asienta al soltar
 	cameraKick: Spring, -- retroceso de la cámara: (cabeceo, giro, 0) en grados
 	lastCamera: CFrame?, -- cámara del frame anterior, para medir cuánto giró
 	bobPhase: number, -- en qué parte del paso está (radianes)
@@ -116,6 +120,18 @@ local function updateBob(motion: Motion, dt: number, horizontalSpeed: number, gr
 	return CFrame.new(position * amount) * fromDegrees(rotation * amount)
 end
 
+-- Paso apuntando (sección "movimientoMira"): el mismo ocho del paso, pero girando el arma alrededor del ojo, como el
+-- balanceo. Así el alza y el guion se mueven juntos y la mira no se desalinea al caminar. Va después de updateBob, que es
+-- el que avanza la fase.
+local function updateAimBob(motion: Motion): CFrame
+	local values = ViewmodelConfig.valores
+	local angle = values.movimientoMira.bob * motion.bobAmount
+	local pitch = (math.cos(2 * motion.bobPhase) - 1) / 2 * angle -- baja en cada pisada
+	local yaw = math.sin(motion.bobPhase) * angle -- de un lado y del otro, una vez por ciclo
+	local offset = Vector3.new(-yaw, pitch, 0) * values.balanceo.desplazamiento
+	return CFrame.new(offset) * fromDegrees(Vector3.new(pitch, yaw, 0))
+end
+
 -- Salto y caída: un empujón al resorte al despegar del piso y otro al aterrizar (más fuerte si caíste rápido).
 -- Además, en el aire el arma sigue a la velocidad vertical: subiendo queda más abajo y cayendo flota más arriba.
 local function updateJump(motion: Motion, dt: number, verticalSpeed: number, grounded: boolean): CFrame
@@ -151,6 +167,24 @@ local function updateJump(motion: Motion, dt: number, verticalSpeed: number, gro
 	return CFrame.new(0, height, 0) * CFrame.Angles(math.rad(height * config.inclinacion), 0, 0)
 end
 
+-- Retroceso apuntando (sección "rafaga"): un golpe corto por tiro, casi todo hacia atrás para que la mira se siga viendo,
+-- más un resorte lento que deja el arma un poco atrás durante la ráfaga y se asienta suave al soltar el gatillo.
+local AIM_KICK_DAMPING = 0.7
+local SETTLE_FACTOR = 0.78 -- frecuencia * segundos para que un resorte sin rebote vuelva ~90 %
+
+local function settleFrequency(): number
+	return SETTLE_FACTOR / math.max(ViewmodelConfig.valores.rafaga.asentado, 0.01)
+end
+
+local function updateAimKick(motion: Motion, dt: number): CFrame
+	local config = ViewmodelConfig.valores.rafaga
+	stepSpring(motion.aimKickPosition, Vector3.zero, config.recuperacion, AIM_KICK_DAMPING, dt)
+	stepSpring(motion.aimKickRotation, Vector3.zero, config.recuperacion, AIM_KICK_DAMPING, dt)
+	stepSpring(motion.aimKickHold, Vector3.zero, settleFrequency(), 1, dt)
+	return CFrame.new(motion.aimKickPosition.position + motion.aimKickHold.position)
+		* fromDegrees(motion.aimKickRotation.position)
+end
+
 -- Retroceso del arma: los resortes vuelven solos a cero después de cada empujón de fire().
 local function updateKick(motion: Motion, dt: number): CFrame
 	local config = ViewmodelConfig.valores.retroceso
@@ -166,6 +200,10 @@ function WeaponMotion.new(): Motion
 		air = newSpring(),
 		kickPosition = newSpring(),
 		kickRotation = newSpring(),
+		aimKickPosition = newSpring(),
+		aimKickRotation = newSpring(),
+		aimKickHold = newSpring(),
+		lean = newSpring(),
 		cameraKick = newSpring(),
 		lastCamera = nil,
 		bobPhase = 0,
@@ -199,10 +237,16 @@ function WeaponMotion.update(
 	local horizontalSpeed = Vector3.new(velocity.X, 0, velocity.Z).Magnitude
 	-- Al apuntar queda solo una parte del balanceo, del paso, del salto y de la patada (según la sección "apuntar"):
 	-- si no, saltando apuntado el alza sube y baja por toda la pantalla y tapa lo que mirás.
-	return scaleOffset(updateSway(motion, cameraCFrame, dt), lerp(1, aim.balanceo, aimBlend))
+	local sight = ViewmodelConfig.valores.movimientoMira
+	return scaleOffset(updateSway(motion, cameraCFrame, dt), lerp(1, aim.balanceo * sight.sway, aimBlend))
 		* scaleOffset(updateBob(motion, dt, horizontalSpeed, grounded), lerp(1, aim.paso, aimBlend))
+		* scaleOffset(updateAimBob(motion), aimBlend)
 		* scaleOffset(updateJump(motion, dt, velocity.Y, grounded), lerp(1, aim.salto, aimBlend))
-		* scaleOffset(updateKick(motion, dt), lerp(1, aim.retroceso, aimBlend))
+		-- De la cadera ("retroceso") a la mira ("rafaga") según cuánto esté apuntando.
+		* scaleOffset(
+			updateKick(motion, dt):Lerp(updateAimKick(motion, dt), aimBlend),
+			lerp(1, aim.retroceso, aimBlend)
+		)
 end
 
 -- Un disparo: patea el arma (atrás, arriba y un poco a un costado al azar) y la cámara (arriba y a un costado).
@@ -214,6 +258,14 @@ function WeaponMotion.fire(motion: Motion): ()
 		Vector3.new(kick.cabeceo, kick.lateral * randomSign(), kick.ladeo * randomSign()),
 		kick.frecuencia
 	)
+	local burst = ViewmodelConfig.valores.rafaga
+	push(motion.aimKickPosition, Vector3.new(0, 0, burst.atras), burst.recuperacion)
+	push(
+		motion.aimKickRotation,
+		Vector3.new(burst.arriba, burst.costado * rng:NextNumber(-1, 1), burst.ladeo * rng:NextNumber(-1, 1)),
+		burst.recuperacion
+	)
+	push(motion.aimKickHold, Vector3.new(0, 0, burst.empuje), settleFrequency())
 	local camera = ViewmodelConfig.valores.retrocesoCamara
 	push(motion.cameraKick, Vector3.new(camera.arriba, camera.lateral * randomSign(), 0), camera.frecuencia)
 end

@@ -12,6 +12,29 @@
 local ViewmodelConfig = {}
 
 ViewmodelConfig.valores = {
+	-- RÁFAGA APUNTANDO: cómo patea el arma en cada tiro mientras apuntás (2026-12-04, @vFrangi). Lo que más se ajusta, acá
+	-- arriba. Medido de sus fotos de referencia: el arma viene hacia atrás (el alza se ve ~20 % más grande) y el guion casi no
+	-- se mueve, así la mira se sigue viendo. Desde la cadera manda la sección "retroceso", como siempre.
+	-- Todo esto se multiplica por apuntar.retroceso (0,6): sirve para subir o bajar la patada entera de una.
+	rafaga = {
+		atras = 0.5, -- fuerza del kick: studs que viene hacia vos en cada tiro
+		arriba = 1.7, -- grados que sube el cañón en cada tiro (poco: si sube mucho se pierde la mira)
+		costado = 0.9, -- grados que gira a un costado al azar
+		ladeo = 1.5, -- grados que se ladea al azar
+		recuperacion = 8, -- qué tan rápido vuelve entre tiro y tiro (más = más rápido y más seco)
+		empuje = 0.14, -- studs que se va quedando atrás mientras mantenés el gatillo (0 = nada)
+		asentado = 0.25, -- segundos que tarda en asentarse suave al soltar el gatillo
+	},
+
+	-- SWAY Y BOB APUNTANDO: cuánto se mueve la mira al girar el mouse y al caminar (2026-12-04, @vFrangi). Desde la cadera
+	-- mandan "balanceo" y "paso", como siempre.
+	movimientoMira = {
+		sway = 1, -- al mover el mouse el arma se atrasa un poco (0 = nada, 1 = normal, 2 = el doble)
+		bob = 0.35, -- grados que se balancea la mira al caminar (0 = nada; más = se mueve más)
+		inclinacion = 6, -- grados que se inclina el arma hacia el lado al que te movés (0 = nada); la mira queda centrada
+		inclinacionRapidez = 3, -- qué tan rápido se inclina y vuelve (más = más rápido)
+	},
+
 	-- Tamaño del arma en primera persona (solo la ve el jugador; la de tercera persona no cambia).
 	-- Se aplica al volver a equipar el arma.
 	arma = {

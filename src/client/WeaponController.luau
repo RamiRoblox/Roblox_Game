@@ -332,7 +332,10 @@ local function beginSession(character: Model, tool: Tool, stats: WeaponConfig.We
 			local aimCamera = camera.CFrame * cameraRecoilOffset:Inverse()
 			local motionOffset = WeaponMotion.update(current.motion, dt, aimCamera, velocity, grounded, aimBlend)
 			local pose = WeaponAnimations.update(current.animator)
-			WeaponViewmodel.update(viewmodel, camera.CFrame, dt, motionOffset, aimBlend, pose, current.runBlend)
+			-- Apuntando, el arma se inclina hacia el lado al que te movés (gira sobre el eje de la vista: la mira no se corre).
+			local sideSpeed = camera.CFrame.RightVector:Dot(velocity)
+			local view = camera.CFrame * WeaponMotion.updateLean(current.motion, dt, sideSpeed, aimBlend)
+			WeaponViewmodel.update(viewmodel, view, dt, motionOffset, aimBlend, pose, current.runBlend)
 
 			-- Eventos de la animación en este frame (marcas del clip). Por ahora: el cargador viejo que cae.
 			-- Después del update, así la copia sale exactamente de donde está el cargador en pantalla.

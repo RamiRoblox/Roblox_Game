@@ -33,6 +33,7 @@
 
 ## Última actualización
 - 2026-11-29 — Armas: recarga nueva (`reloadTime` 2,2 → 2,8 s y después a 2,3 s, pedido de vFrangi): el arma de costado, la mano saca el cargador viejo a la vista y lo tira, trae el nuevo y lo encaja (`feature/viewmodel`).
+- 2026-12-04 — Armas: al apuntar, kick hacia atrás, bob e inclinación al moverse de costado (`feature/viewmodel-apuntar`). El crosshair se oculta al apuntar con `CROSS_AIM_HIDE = 4` en `UI.CombatHud`, que está solo en Studio.
 - 2026-11-29 — Armas: mano izquierda un poco más arriba, tocando el guardamanos sin espacio (`feature/viewmodel`).
 - 2026-11-29 — Armas: mano izquierda centrada debajo del guardamanos (no en la punta); en la recarga el antebrazo siempre entra desde abajo (`feature/viewmodel`).
 - 2026-11-29 — Armas: la mano izquierda ya no se mete en el guardamanos (más abajo y adelante, en cadera y apuntando) (`feature/viewmodel`).
